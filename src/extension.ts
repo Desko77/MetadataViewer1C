@@ -10,6 +10,11 @@ import { TreeItem } from './ConfigurationFormats/utils';
 import { initBslCursorFeatures } from './autogen-bsl/init';
 import { CommitFileLogger } from './utils/commitFileLogger';
 import { BookmarkManager } from './utils/bookmarkManager';
+import {
+	getFormOwnerFilePath, getConfigRootFromFormPath, getObjectFilePath, getConfigRoot,
+	getModulePath, getFormModulePath, getConfigModulePath, getFormFilePath,
+	type ConfigFormat,
+} from './utils/formatPathResolver';
 
 // Output channel для логов расширения
 export const outputChannel = vscode.window.createOutputChannel('1C Metadata Viewer');
@@ -46,107 +51,48 @@ export function activate(context: vscode.ExtensionContext) {
 	});
 
 	vscode.commands.registerCommand('metadataViewer.openAppModule', (node: TreeItem) => {
-		let filePath = '';
-		if (node.configType === 'xml') {
-			filePath = node.path + '/Ext/ManagedApplicationModule.bsl';
-		} else {
-			filePath = node.path + '/Configuration/ManagedApplicationModule.bsl';
-		}
-		OpenFile(filePath);
+		const ct = node.configType as ConfigFormat;
+		OpenFile(getConfigModulePath(node.path!, 'ManagedApplicationModule', ct));
 	});
 	vscode.commands.registerCommand('metadataViewer.openSessionModule', (node: TreeItem) => {
-		let filePath = '';
-		if (node.configType === 'xml') {
-			filePath = node.path + '/Ext/SessionModule.bsl';
-		} else {
-			filePath = node.path + '/Configuration/SessionModule.bsl';
-		}
-		OpenFile(filePath);
+		const ct = node.configType as ConfigFormat;
+		OpenFile(getConfigModulePath(node.path!, 'SessionModule', ct));
 	});
 	vscode.commands.registerCommand('metadataViewer.openExternalConnectionModule', (node: TreeItem) => {
-		// TODO: Имя модуля проверить. Может быть не верным.
-		let filePath = '';
-		if (node.configType === 'xml') {
-			filePath = node.path + '/Ext/ExternalConnectionModule.bsl';
-		} else {
-			filePath = node.path + '/Configuration/ExternalConnectionModule.bsl';
-		}
-		OpenFile(filePath);
+		const ct = node.configType as ConfigFormat;
+		OpenFile(getConfigModulePath(node.path!, 'ExternalConnectionModule', ct));
 	});
 	vscode.commands.registerCommand('metadataViewer.openObjectModule', (node: TreeItem) => {
-		let filePath = '';
-		if (node.configType === 'xml') {
-			filePath = node.path + '/Ext/ObjectModule.bsl';
-		} else {
-			filePath = node.path + '/ObjectModule.bsl';
-		}
-		OpenFile(filePath);
+		const ct = node.configType as ConfigFormat;
+		OpenFile(getModulePath(node.path!, 'ObjectModule', ct));
 	});
 	vscode.commands.registerCommand('metadataViewer.openManagerModule', (node: TreeItem) => {
-		let filePath = '';
-		if (node.configType === 'xml') {
-			filePath = node.path + '/Ext/ManagerModule.bsl';
-		} else {
-			filePath = node.path + '/ManagerModule.bsl';
-		}
-		OpenFile(filePath);
+		const ct = node.configType as ConfigFormat;
+		OpenFile(getModulePath(node.path!, 'ManagerModule', ct));
 	});
 	vscode.commands.registerCommand('metadataViewer.openForm', (node: TreeItem) => {
-		let filePath = '';
-		if (node.configType === 'xml') {
-			filePath = node.path + '/Ext/Form/Module.bsl';
-		} else {
-			filePath = node.path + '/Module.bsl';
-		}
-		OpenFile(filePath);
+		const ct = node.configType as ConfigFormat;
+		OpenFile(getFormModulePath(node.path!, ct));
 	});
 	vscode.commands.registerCommand('metadataViewer.previewForm', (node: TreeItem) => {
-		if (node.configType === 'xml') {
-			if (!node.path) {
-				vscode.window.showWarningMessage('Не удалось определить путь к форме');
-				return;
-			}
-			
-			const filePath = node.path + '/Ext/Form.xml';
-			const objectPathArray = node.path.split('/');
-			
-			// Определяем, является ли форма общей формой
-			const isCommonForm = node.path.includes('/CommonForms/');
-			
-			let rootFilePath: string;
-			let confPath: string;
-			
-			if (isCommonForm) {
-				// Для общих форм: путь вида .../CommonForms/ОбщаяФорма
-				// rootFilePath должен указывать на файл самой общей формы
-				rootFilePath = node.path + '.xml';
-				// confPath - путь к корню конфигурации (до CommonForms)
-				const commonFormsIndex = objectPathArray.indexOf('CommonForms');
-				confPath = objectPathArray.slice(0, commonFormsIndex).join('/');
-			} else {
-				// Для обычных форм: путь вида .../Documents/Документ/Forms/Форма
-				// rootFilePath - файл объекта-владельца
-				rootFilePath = objectPathArray.slice(0, -2).join('/') + '.xml';
-				// confPath - путь к корню конфигурации
-				confPath = objectPathArray.slice(0, -4).join('/');
-			}
-			
-			PreviewForm(confPath ?? '', rootFilePath, filePath, context.extensionUri, node.label);
-		} else {
-			vscode.window
-				.showInformationMessage('Данный функционал пока реализован только для конфигураций в формате XML.');
+		if (!node.path) {
+			vscode.window.showWarningMessage('Не удалось определить путь к форме');
+			return;
 		}
+
+		const ct = node.configType as ConfigFormat;
+		const filePath = getFormFilePath(node.path, ct);
+		const rootFilePath = getFormOwnerFilePath(node.path, ct);
+		const confPath = getConfigRootFromFormPath(node.path, ct);
+
+		PreviewForm(confPath ?? '', rootFilePath, filePath, context.extensionUri, node.label);
 	});
 
 	/**
 	 * Открыть «Редактор СКД» для отчёта (MainDataCompositionSchema).
-	 * Работает для конфигураций в формате XML.
+	 * Поддерживает XML dump и EDT форматы.
 	 */
 	vscode.commands.registerCommand('metadataViewer.openDcsEditor', (node: TreeItem) => {
-		if (node.configType !== 'xml') {
-			vscode.window.showInformationMessage('Редактор СКД пока реализован только для конфигураций в формате XML.');
-			return;
-		}
 		if (!node.path) {
 			vscode.window.showWarningMessage('Не удалось определить путь к отчёту');
 			return;
@@ -159,77 +105,41 @@ export function activate(context: vscode.ExtensionContext) {
 			return;
 		}
 
-		const reportXmlPath = node.path + '.xml';
-		const objectPathArray = node.path.split('/');
-		const reportsIndex = objectPathArray.indexOf('Reports');
-		const sourceRoot = reportsIndex >= 0 ? objectPathArray.slice(0, reportsIndex).join('/') : '';
+		const ct = node.configType as ConfigFormat;
+		const reportFilePath = getObjectFilePath(node.path, ct);
+		const sourceRoot = getConfigRoot(node.path, ct);
 
 		if (!sourceRoot) {
 			vscode.window.showWarningMessage('Редактор СКД: не удалось определить корень конфигурации');
 			return;
 		}
 
-		const editor = new DcsEditor(sourceRoot, reportXmlPath);
+		const editor = new DcsEditor(sourceRoot, reportFilePath);
 		editor.openEditor(context.extensionUri, node.label);
 	});
 	vscode.commands.registerCommand('metadataViewer.openModule', (node: TreeItem) => {
-		let filePath = '';
-		if (node.configType === 'xml') {
-			filePath = node.path + '/Ext/Module.bsl';
-		} else {
-			filePath = node.path + '/Module.bsl';
-		}
-		OpenFile(filePath);
+		const ct = node.configType as ConfigFormat;
+		OpenFile(getModulePath(node.path!, 'Module', ct));
 	});
 	vscode.commands.registerCommand('metadataViewer.openCommandModule', (node: TreeItem) => {
-		let filePath = '';
-		if (node.configType === 'xml') {
-			filePath = node.path + '/Ext/CommandModule.bsl';
-		} else {
-			filePath = node.path + '/CommandModule.bsl';
-		}
-		OpenFile(filePath);
+		const ct = node.configType as ConfigFormat;
+		OpenFile(getModulePath(node.path!, 'CommandModule', ct));
 	});
 	vscode.commands.registerCommand('metadataViewer.openRecordSetModule', (node: TreeItem) => {
-		let filePath = '';
-		if (node.configType === 'xml') {
-			filePath = node.path + '/Ext/RecordSetModule.bsl';
-		} else {
-			// TODO: Не уверен в пути и посмотреть негде
-			filePath = node.path + '/RecordSetModule.bsl';
-		}
-		OpenFile(filePath);
+		const ct = node.configType as ConfigFormat;
+		OpenFile(getModulePath(node.path!, 'RecordSetModule', ct));
 	});
 	vscode.commands.registerCommand('metadataViewer.openValueManagerModule', (node: TreeItem) => {
-		let filePath = '';
-		if (node.configType === 'xml') {
-			filePath = node.path + '/Ext/ValueManagerModule.bsl';
-		} else {
-			// TODO: Не уверен в пути и посмотреть негде
-			filePath = node.path + '/ValueManagerModule.bsl';
-		}
-		OpenFile(filePath);
+		const ct = node.configType as ConfigFormat;
+		OpenFile(getModulePath(node.path!, 'ValueManagerModule', ct));
 	});
 	vscode.commands.registerCommand('metadataViewer.openXml', (node: TreeItem) => {
-		let filePath = '';
-		if (node.configType === 'xml') {
-			if (node.isConfiguration) {
-				filePath = node.path + '/Configuration.xml';
-			} else {
-				filePath = node.path + '.xml';
-			}
+		const ct = node.configType as ConfigFormat;
+		let filePath: string;
+		if (node.path?.includes('/Forms/') && ct === 'edt') {
+			filePath = getFormFilePath(node.path!, ct);
 		} else {
-			// edt
-			if (node.isConfiguration) {
-				filePath = node.path + '/Configuration/Configuration.mdo';
-			} else {
-				if (node.path?.indexOf('/Forms/') === -1) {
-					const objectPathArray = node.path?.split('/') ?? [];
-					filePath = node.path + '/' + objectPathArray[objectPathArray.length - 1] + '.mdo';
-				} else {
-					filePath = node.path + '/Form.form';
-				}
-			}
+			filePath = getObjectFilePath(node.path!, ct, node.isConfiguration);
 		}
 		OpenFile(filePath);
 	});

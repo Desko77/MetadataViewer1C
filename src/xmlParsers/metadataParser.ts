@@ -2,6 +2,7 @@ import * as path from "path";
 import { safeReadFile } from "../utils/fileUtils";
 import { createXMLParser, createPreserveOrderParser } from "../utils/xmlUtils";
 import { parsePredefinedXml, hasPredefinedFile, getPredefinedPath } from "./predefinedParser";
+import type { ConfigFormat } from "../utils/formatPathResolver";
 
 export interface ParsedTypeRef {
     kind: string;
@@ -831,5 +832,19 @@ function parsePredefinedData(childObjects: any): ParsedPredefined[] {
     }
     
     return predefinedItems;
+}
+
+/**
+ * Универсальная точка входа: выбирает нужный парсер по формату конфигурации.
+ *
+ * @param filePath  Путь к файлу (.xml или .mdo)
+ * @param configType  Формат конфигурации ('xml' | 'edt')
+ */
+export async function parseMetadataFile(filePath: string, configType: ConfigFormat): Promise<ParsedMetadataObject> {
+    if (configType === 'edt') {
+        const { parseEdtMetadataXml } = await import('./edtMetadataParser');
+        return parseEdtMetadataXml(filePath);
+    }
+    return parseMetadataXml(filePath);
 }
 

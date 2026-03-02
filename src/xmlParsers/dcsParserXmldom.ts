@@ -191,17 +191,27 @@ function parseTemplateNameFromMainRef(mainRef: string): string {
 
 function resolveTemplateXmlPath(sourceRoot: string, reportName: string, templateName: string): string {
   const reportDir = path.join(sourceRoot, 'Reports', reportName);
+
+  // XML dump: Templates/<Name>/Ext/Template.xml
   const candidate1 = path.join(reportDir, 'Templates', templateName, 'Ext', 'Template.xml');
   if (fs.existsSync(candidate1)) return candidate1;
+
+  // EDT: Templates/<Name>/Template.dcs
+  const candidate1edt = path.join(reportDir, 'Templates', templateName, 'Template.dcs');
+  if (fs.existsSync(candidate1edt)) return candidate1edt;
+
   const candidate2 = path.join(reportDir, 'Templates', `${templateName}.xml`);
   if (fs.existsSync(candidate2)) return candidate2;
-  // fallback: первый Template.xml в Templates
+
+  // fallback: первый Template.xml или Template.dcs в Templates
   const templatesDir = path.join(reportDir, 'Templates');
   if (fs.existsSync(templatesDir)) {
     const found = findFirstFileByName(templatesDir, 'Template.xml');
     if (found) return found;
+    const foundDcs = findFirstFileByName(templatesDir, 'Template.dcs');
+    if (foundDcs) return foundDcs;
   }
-  throw new Error(`Не найден Template.xml для отчета ${reportName} / шаблона ${templateName}`);
+  throw new Error(`Не найден Template.xml/Template.dcs для отчета ${reportName} / шаблона ${templateName}`);
 }
 
 function findFirstFileByName(rootDir: string, fileName: string): string | null {
@@ -244,20 +254,33 @@ function removeDomElements(node: ParsedDcsNode): ParsedDcsNode {
 
 export async function parseReportXmlForDcs(sourceRoot: string, reportXmlPath: string): Promise<ParsedReportDcs> {
   const reportXml = safeReadFile(reportXmlPath);
-  
-  // Парсим Report.xml, чтобы найти MainDataCompositionSchema
+  const isEdt = reportXmlPath.endsWith('.mdo');
+
+  // Парсим Report.xml / Report.mdo, чтобы найти MainDataCompositionSchema
   const parser = createDomParser();
   const reportDoc = parser.parseFromString(reportXml, 'text/xml');
-  
-  // Ищем Report/Properties/Name
-  const nameElement = reportDoc.getElementsByTagName('Name')[0];
-  const reportName = nameElement?.textContent?.trim() || 
-    path.basename(reportXmlPath, path.extname(reportXmlPath));
-  
-  // Ищем Report/Properties/MainDataCompositionSchema
-  const mainRefElement = reportDoc.getElementsByTagName('MainDataCompositionSchema')[0];
-  const mainRef = mainRefElement?.textContent?.trim() || '';
-  
+
+  let reportName: string;
+  let mainRef: string;
+
+  if (isEdt) {
+    // EDT: <name>ReportName</name>, <mainDataCompositionSchema>Report.Name.Template.TemplateName</mainDataCompositionSchema>
+    const nameElement = reportDoc.getElementsByTagName('name')[0];
+    reportName = nameElement?.textContent?.trim() ||
+      path.basename(path.dirname(reportXmlPath)); // Имя папки = имя отчёта
+
+    const mainRefElement = reportDoc.getElementsByTagName('mainDataCompositionSchema')[0];
+    mainRef = mainRefElement?.textContent?.trim() || '';
+  } else {
+    // XML dump: <Name>ReportName</Name>, <MainDataCompositionSchema>...</MainDataCompositionSchema>
+    const nameElement = reportDoc.getElementsByTagName('Name')[0];
+    reportName = nameElement?.textContent?.trim() ||
+      path.basename(reportXmlPath, path.extname(reportXmlPath));
+
+    const mainRefElement = reportDoc.getElementsByTagName('MainDataCompositionSchema')[0];
+    mainRef = mainRefElement?.textContent?.trim() || '';
+  }
+
   const templateName = parseTemplateNameFromMainRef(mainRef);
   if (!templateName) {
     throw new Error(`Отчет ${reportName}: не найден/не распознан MainDataCompositionSchema`);
@@ -265,7 +288,7 @@ export async function parseReportXmlForDcs(sourceRoot: string, reportXmlPath: st
 
   const templatePath = resolveTemplateXmlPath(sourceRoot, reportName, templateName);
   const templateXml = safeReadFile(templatePath);
-  
+
   const schema = parseTemplateXml(templateXml, templatePath);
 
   // ВАЖНО: Удаляем _domElement из children перед отправкой в webview

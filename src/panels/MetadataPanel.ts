@@ -2,7 +2,8 @@ import * as vscode from "vscode";
 import * as path from "path";
 import * as fs from "fs";
 import { CommitFileLogger } from "../utils/commitFileLogger";
-import { parseMetadataXml, ParsedMetadataObject } from "../xmlParsers/metadataParser";
+import { parseMetadataXml, parseMetadataFile, ParsedMetadataObject } from "../xmlParsers/metadataParser";
+import { getObjectFilePath, type ConfigFormat } from "../utils/formatPathResolver";
 import { parsePredefinedXml } from "../xmlParsers/predefinedParser";
 import { parseFormXml, isFormFile, parseFormXmlFull, ParsedFormFull } from "../xmlParsers/formParser";
 import { FIELD_VALUES, TEXT_INPUT_FIELDS } from "../metadata/field-values";
@@ -13,6 +14,7 @@ import { createXMLParser, normalizeXML, validateXML } from "../utils/xmlUtils";
 import { applyChangesToXmlString } from "../utils/xmlStringPatcher";
 import { applyFormChangesToXmlStringWithDom } from "../utils/xmlDomUtils";
 import { XmlDiffMerge } from "../utils/xmlDiffMerge";
+import { applyChangesToMdoXml } from "../xmlParsers/edtMetadataSerializer";
 import { statusBarProgress, contextStatusBar } from "../extension";
 
 
@@ -324,6 +326,9 @@ export class MetadataPanel {
             const formCheck = await isFormFile(filePath);
             console.log(`[MetadataPanel.createOrShowForFile] Это форма? ${formCheck}`);
             
+            // Определяем формат по расширению файла
+            const configType: ConfigFormat = filePath.endsWith('.mdo') ? 'edt' : 'xml';
+
             if (formCheck) {
                 const formData = await parseFormXml(filePath);
                 parsed = {
@@ -347,19 +352,22 @@ export class MetadataPanel {
                 isForm = true;
                 console.log(`[MetadataPanel.createOrShowForFile] Файл формы обработан`);
             } else {
-                console.log(`[MetadataPanel.createOrShowForFile] Начало парсинга объекта метаданных...`);
-                parsed = await parseMetadataXml(filePath);
+                console.log(`[MetadataPanel.createOrShowForFile] Начало парсинга объекта метаданных (формат: ${configType})...`);
+                parsed = await parseMetadataFile(filePath, configType);
                 console.log(`[MetadataPanel.createOrShowForFile] Объект метаданных распарсен: ${parsed.objectType} - ${parsed.name}`);
-                
-                const dir = path.dirname(filePath);
-                const objectName = path.basename(filePath, '.xml');
-                const predefinedPath = path.join(dir, objectName, 'Ext', 'Predefined.xml');
-                
-                if (fs.existsSync(predefinedPath)) {
-                    try {
-                        parsed.predefined = await parsePredefinedXml(predefinedPath);
-                    } catch (err) {
-                        console.error('Failed to parse Predefined.xml:', err);
+
+                // Predefined.xml — только для XML dump (в EDT нет отдельного файла)
+                if (configType === 'xml') {
+                    const dir = path.dirname(filePath);
+                    const objectName = path.basename(filePath, '.xml');
+                    const predefinedPath = path.join(dir, objectName, 'Ext', 'Predefined.xml');
+
+                    if (fs.existsSync(predefinedPath)) {
+                        try {
+                            parsed.predefined = await parsePredefinedXml(predefinedPath);
+                        } catch (err) {
+                            console.error('Failed to parse Predefined.xml:', err);
+                        }
                     }
                 }
             }
@@ -422,31 +430,15 @@ export class MetadataPanel {
         let filePath: string;
         
         try {
-            if (item.configType === 'xml') {
-                if (item.isConfiguration) {
-                    filePath = path.join(item.path, 'Configuration.xml');
-                } else {
-                    // Для обычных объектов путь: Catalogs/Номенклатура.xml
-                    // Для общих модулей: CommonModules/ИмяМодуля.xml
-                    // Для общих форм: CommonForms/ИмяФормы.xml
-                    // Для определяемых типов: DefinedTypes/ИмяТипа.xml
-                    filePath = item.path + '.xml';
-                    
-                    // Проверяем, что путь не содержит Forms/ - это форма, а не объект
-                    if (item.path.includes('/Forms/')) {
-                        const errorMsg = "Для редактирования формы используйте команду 'Открыть форму'";
-                        console.warn(`[MetadataPanel.createOrShowFromTreeItem] ${errorMsg}`);
-                        vscode.window.showWarningMessage(errorMsg);
-                        return;
-                    }
-                }
-            } else {
-                // EDT формат - пока не поддерживается редактором
-                const errorMsg = "Редактор метаданных поддерживает только XML формат конфигурации";
+            // Проверяем, что путь не содержит Forms/ - это форма, а не объект
+            if (item.path.includes('/Forms/')) {
+                const errorMsg = "Для редактирования формы используйте команду 'Открыть форму'";
                 console.warn(`[MetadataPanel.createOrShowFromTreeItem] ${errorMsg}`);
                 vscode.window.showWarningMessage(errorMsg);
                 return;
             }
+
+            filePath = getObjectFilePath(item.path, item.configType as ConfigFormat, item.isConfiguration);
 
             // Нормализация пути
             filePath = path.normalize(filePath);
@@ -889,6 +881,11 @@ export class MetadataPanel {
                 throw new Error("Invalid file path: possible path traversal attack");
             }
 
+            // EDT формат: сохраняем через отдельный метод
+            if (obj.sourcePath.endsWith('.mdo')) {
+                return await this.handleSaveEdt(obj);
+            }
+
             const xml = await safeReadFile(obj.sourcePath);
             const parser = createXMLParser();
             const parsed = parser.parse(xml);
@@ -1327,6 +1324,73 @@ export class MetadataPanel {
         }
     }
 
+    /**
+     * Сохранение .mdo файла (EDT формат).
+     * Применяет изменения через DOM-патчинг исходного XML.
+     * Без обновления ConfigDumpInfo.xml (в EDT его нет).
+     */
+    private async handleSaveEdt(obj: ParsedMetadataObject) {
+        if (!obj._originalXml) {
+            throw new Error('Исходный XML .mdo недоступен. Невозможно сохранить изменения.');
+        }
+
+        let updatedXml: string;
+        try {
+            updatedXml = applyChangesToMdoXml(obj._originalXml, obj);
+        } catch (error) {
+            const errorMessage = error instanceof Error ? error.message : String(error);
+            console.error('[MetadataPanel.handleSaveEdt] Ошибка применения изменений к .mdo:', error);
+            vscode.window.showErrorMessage(`Ошибка применения изменений к .mdo: ${errorMessage.substring(0, 200)}`);
+            throw new Error(`Ошибка применения изменений к .mdo: ${errorMessage}`);
+        }
+
+        // Валидация XML
+        try {
+            const validation = validateXML(updatedXml);
+            if (!validation.valid) {
+                console.error('[MetadataPanel.handleSaveEdt] XML validation failed:', validation.error);
+                vscode.window.showErrorMessage(
+                    `Ошибка валидации .mdo XML: ${validation.error?.substring(0, 200)}`
+                );
+                throw new Error(`XML validation failed: ${validation.error}`);
+            }
+        } catch (validationError) {
+            if (validationError instanceof Error && validationError.message.includes('XML validation failed')) {
+                throw validationError;
+            }
+            const errorMessage = validationError instanceof Error ? validationError.message : String(validationError);
+            console.error('[MetadataPanel.handleSaveEdt] XML validation error:', validationError);
+            throw new Error(`XML validation error: ${errorMessage}`);
+        }
+
+        // Сохраняем файл
+        try {
+            await safeWriteFile(obj.sourcePath, updatedXml);
+            vscode.window.showInformationMessage("Изменения объекта (.mdo) успешно сохранены.");
+            CommitFileLogger.getInstance().logChangedFile(obj.sourcePath);
+        } catch (writeError) {
+            const errorMessage = writeError instanceof Error ? writeError.message : String(writeError);
+            console.error('[MetadataPanel.handleSaveEdt] Ошибка записи файла:', writeError);
+            vscode.window.showErrorMessage(`Ошибка записи файла: ${errorMessage}`);
+            throw new Error(`Ошибка записи файла: ${errorMessage}`);
+        }
+
+        // Обновляем дерево метаданных
+        try {
+            await vscode.commands.executeCommand('metadataViewer.refreshObjectByPath', obj.sourcePath);
+        } catch (e) {
+            console.warn('[MetadataPanel.handleSaveEdt] Не удалось обновить дерево метаданных:', e);
+        }
+
+        // Обновляем объект в массиве
+        const index = this.parsedObjects.findIndex(o => o.sourcePath === obj.sourcePath);
+        if (index >= 0) {
+            const updatedObj = { ...obj, _originalXml: updatedXml };
+            this.parsedObjects[index] = updatedObj;
+            this.panel.webview.postMessage({ type: 'objectUpdated', payload: updatedObj });
+        }
+    }
+
     private async handleOpenFormEditor(payload: { objectPath: string; formName: string }) {
         try {
             const formPath = this.getFormXmlPath(payload.objectPath, payload.formName);
@@ -1350,12 +1414,23 @@ export class MetadataPanel {
 
     private getFormXmlPath(objectPath: string, formName: string): string | null {
         try {
+            // EDT формат: objectPath = .../Catalogs/Name/Name.mdo
+            if (objectPath.endsWith('.mdo')) {
+                const objectFolder = path.dirname(objectPath);
+                const formFormPath = path.join(objectFolder, "Forms", formName, "Form.form");
+                if (fs.existsSync(formFormPath)) {
+                    return formFormPath;
+                }
+                return null;
+            }
+
+            // XML dump формат
             const objectDir = path.dirname(objectPath);
             const objectName = path.basename(objectPath, '.xml');
             const objectFolder = path.join(objectDir, objectName);
-            
+
             const formXmlPath = path.join(objectFolder, "Forms", formName, "Ext", "Form.xml");
-            
+
             if (fs.existsSync(formXmlPath)) {
                 return formXmlPath;
             }

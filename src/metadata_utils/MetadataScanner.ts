@@ -141,3 +141,97 @@ async function fileExists(p: string): Promise<boolean> {
     return false;
   }
 }
+
+// ────────────────── EDT Format Scanner ──────────────────
+
+/**
+ * Кеш результатов сканирования EDT корней.
+ * Ключ — путь к корню, значение — результат + timestamp.
+ */
+const edtScanCache = new Map<string, { result: { objects: MetadataFileRef[]; errors: string[] }; ts: number }>();
+const EDT_CACHE_TTL = 5 * 60 * 1000; // 5 минут
+
+/**
+ * Сканирование EDT-конфигурации.
+ *
+ * EDT: каталоги типов (Catalogs, Documents, ...) содержат подкаталоги объектов,
+ * а в каждом подкаталоге — <ObjectName>.mdo файл.
+ *
+ * @param root  Корень EDT-конфигурации (каталог, содержащий Catalogs/, Documents/, ...)
+ */
+export async function scanEdtMetadataRoot(root: string): Promise<{ objects: MetadataFileRef[]; errors: string[] }> {
+  // Проверяем кеш
+  const cached = edtScanCache.get(root);
+  if (cached && Date.now() - cached.ts < EDT_CACHE_TTL) {
+    return cached.result;
+  }
+
+  const result = { objects: [] as MetadataFileRef[], errors: [] as string[] };
+
+  try {
+    await fs.promises.access(root);
+  } catch {
+    return { objects: [], errors: [`EDT root folder not found: ${root}`] };
+  }
+
+  const SKIP_DIRS = new Set(["Ext", ".git", ".idea", ".vscode", "node_modules", "Configuration"]);
+
+  let typeDirs: fs.Dirent[] = [];
+  try {
+    typeDirs = (await fs.promises.readdir(root, { withFileTypes: true }))
+      .filter((d: fs.Dirent) => d.isDirectory())
+      .filter((d: fs.Dirent) => !SKIP_DIRS.has(d.name));
+  } catch (e) {
+    result.errors.push(`Error reading EDT root directory: ${e instanceof Error ? e.message : String(e)}`);
+    return result;
+  }
+
+  for (const typeDir of typeDirs) {
+    const objectTypeDir = typeDir.name;
+    try {
+      await scanEdtObjectType(root, objectTypeDir, result.objects);
+    } catch (e) {
+      result.errors.push(`Error scanning EDT ${objectTypeDir}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  // Сохраняем в кеш
+  edtScanCache.set(root, { result, ts: Date.now() });
+
+  return result;
+}
+
+async function scanEdtObjectType(root: string, objectTypeDir: string, out: MetadataFileRef[]): Promise<void> {
+  const typeDirPath = path.join(root, objectTypeDir);
+  const entries = await fs.promises.readdir(typeDirPath, { withFileTypes: true });
+
+  // EDT: объекты в подкаталогах, <Name>/<Name>.mdo
+  const subdirs = entries.filter((e: fs.Dirent) => e.isDirectory()).map((e: fs.Dirent) => e.name);
+  for (const sub of subdirs) {
+    const subDirPath = path.join(typeDirPath, sub);
+    try {
+      const files = await fs.promises.readdir(subDirPath);
+      const candidate = files.find((f: string) => f.toLowerCase() === `${sub.toLowerCase()}.mdo`);
+      if (!candidate) continue;
+
+      const mainMdoPath = path.join(subDirPath, candidate);
+      const ref: MetadataFileRef = {
+        objectTypeDir,
+        fsName: sub,
+        displayName: decode1CUnicodeEscapes(sub),
+        mainXmlPath: mainMdoPath,
+      };
+      // В EDT нет Predefined.xml — предопределённые данные внутри .mdo
+      out.push(ref);
+    } catch {
+      // игнорируем ошибки отдельных подпапок
+    }
+  }
+}
+
+/**
+ * Очистка кеша EDT-сканирования (при смене workspace).
+ */
+export function clearEdtScanCache(): void {
+  edtScanCache.clear();
+}

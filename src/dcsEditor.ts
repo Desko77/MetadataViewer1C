@@ -7,7 +7,8 @@
 
 import * as fs from "fs";
 import * as vscode from "vscode";
-import { scanMetadataRoot } from "./metadata_utils/MetadataScanner";
+import { scanMetadataRoot, scanEdtMetadataRoot } from "./metadata_utils/MetadataScanner";
+import { detectFormatByPath } from "./utils/formatPathResolver";
 import { MetadataRepository, type MetadataTreeNode } from "./metadata_utils/MetadataRepository";
 import { parseReportXmlForDcs, ParsedReportDcs, type ParsedDcsNode } from "./xmlParsers/dcsParserXmldom";
 import { XmlDiffMerge } from "./utils/xmlDiffMerge";
@@ -41,7 +42,10 @@ export class DcsEditor {
     const referenceTypes: string[] = [];
 
     try {
-      const scanResult = await scanMetadataRoot(this.sourceRoot);
+      const configFormat = detectFormatByPath(this.reportXmlPath);
+      const scanResult = configFormat === 'edt'
+        ? await scanEdtMetadataRoot(this.sourceRoot)
+        : await scanMetadataRoot(this.sourceRoot);
 
       const typeDirToMetadataType: Record<string, string> = {
         InformationRegisters: 'InformationRegister',

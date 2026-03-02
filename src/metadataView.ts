@@ -20,6 +20,7 @@ import { outputChannel, statusBarProgress, contextStatusBar } from './extension'
 import { ParsedMetadataObject } from './xmlParsers/metadataParser';
 import { METADATA_TYPES } from './Metadata/metadata-types';
 import { parsePredefinedXml, getPredefinedPath } from './xmlParsers/predefinedParser';
+import { clearEdtScanCache } from './metadata_utils/MetadataScanner';
 
 interface MetadataDictionaries {
 	form: { [key: string]: TreeItem[] },
@@ -218,6 +219,7 @@ export class MetadataView {
    */
   private async reindexStructure(): Promise<void> {
     clearSubsystemContentCache();
+    clearEdtScanCache();
     const sb = this.reindexStatusBarItem;
     try {
       sb.show();

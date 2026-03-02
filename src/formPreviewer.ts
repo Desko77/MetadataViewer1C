@@ -10,7 +10,8 @@
 import * as fs from "fs";
 import * as path from "path";
 import * as vscode from "vscode";
-import { scanMetadataRoot } from "./metadata_utils/MetadataScanner";
+import { scanMetadataRoot, scanEdtMetadataRoot } from "./metadata_utils/MetadataScanner";
+import { detectFormatByPath } from "./utils/formatPathResolver";
 import { parseFormXmlFull, ParsedFormFull } from "./xmlParsers/formParser";
 import { parseFormXmlFullXmldom, ParsedFormFullXmldom } from "./xmlParsers/formParserXmldom";
 import { serializeFormToXml } from "./xmlParsers/formSerializerXmldom";
@@ -74,7 +75,10 @@ export class FormPreviewer {
     }
 
     try {
-      const scanResult = await scanMetadataRoot(effectiveRoot);
+      const configFormat = detectFormatByPath(this.filePath);
+      const scanResult = configFormat === 'edt'
+        ? await scanEdtMetadataRoot(effectiveRoot)
+        : await scanMetadataRoot(effectiveRoot);
 
       const typeDirToMetadataType: Record<string, string> = {
         InformationRegisters: 'InformationRegister',
